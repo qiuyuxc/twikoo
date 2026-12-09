@@ -543,6 +543,8 @@ services:
 
 GitHub Actions 的 `Self-hosted image` 工作流从同一提交构建 `linux/amd64` 服务端镜像和 Twikoo 客户端。推送 `main` 上的构建相关改动时会自动触发，也可在 Actions 页面手动运行。GHCR 中的 `:main` 跟随主分支，`sha-` 标签可固定到具体提交。
 
+前后端共用 `2.0.20-qiuyuxc.g<提交短号>` 形式的构建版本，GHCR 同时提供这个版本标签。TkServer 的 `GET_FUNC_VERSION` 会返回镜像内写入的版本号。
+
 在服务器的 Compose 配置中将 `image` 指向 GHCR 镜像，并保持原来的数据卷挂载。使用仓库的 `docker-compose.yml` 时，可以在该文件所在目录通过 `TWIKOO_IMAGE` 指定镜像。
 
 ```sh

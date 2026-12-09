@@ -14,6 +14,8 @@ on:
       - "packages/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
+      - "scripts/release-packages.mjs"
+      - "scripts/release-set-version.mjs"
       - "tsconfig.base.json"
 
 permissions:
@@ -31,6 +33,11 @@ jobs:
       - uses: actions/checkout@v6
       - uses: docker/setup-buildx-action@v3
 
+      - name: Resolve build version
+        id: version
+        shell: bash
+        run: printf 'value=2.0.20-qiuyuxc.g%s\n' "${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+
       - name: Export Twikoo client
         uses: docker/build-push-action@v6
         with:
@@ -38,6 +45,7 @@ jobs:
           file: Dockerfile.source
           target: client
           platforms: linux/amd64
+          build-args: TWIKOO_VERSION=${{ steps.version.outputs.value }}
           outputs: type=local,dest=${{ runner.temp }}/twikoo-client
 
       - name: Upload Twikoo client
@@ -55,6 +63,8 @@ jobs:
           tags: |
             type=ref,event=branch
             type=sha,format=long
+            type=raw,value=${{ steps.version.outputs.value }}
+          labels: org.opencontainers.image.version=${{ steps.version.outputs.value }}
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -70,6 +80,7 @@ jobs:
           file: Dockerfile.source
           target: server
           platforms: linux/amd64
+          build-args: TWIKOO_VERSION=${{ steps.version.outputs.value }}
           push: true
           tags: ${{ steps.tags.outputs.tags }}
           labels: ${{ steps.tags.outputs.labels }}

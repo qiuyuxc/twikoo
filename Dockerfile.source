@@ -3,9 +3,12 @@ WORKDIR /src
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc tsconfig.base.json ./
 COPY docs/package.json ./docs/package.json
 COPY packages ./packages
+COPY scripts/release-packages.mjs scripts/release-set-version.mjs ./scripts/
 RUN npm install --global "$(node -p 'require("./package.json").packageManager')"
 RUN MONGOMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile
-RUN pnpm run demo:build
+ARG TWIKOO_VERSION=2.0.20-qiuyuxc.local
+RUN node scripts/release-set-version.mjs "$TWIKOO_VERSION" \
+    && pnpm run demo:build
 
 FROM scratch AS client
 COPY --from=build /src/packages/client/dist/ /
