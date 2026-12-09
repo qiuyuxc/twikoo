@@ -591,7 +591,7 @@ interface CommentSubmitResult {
 /** 提交评论并解包 HTTP 或云开发的响应。 */
 async function submitComment(payload: Record<string, unknown>): Promise<CommentSubmitResult> {
   const res = await call(getAppState().tcb, "COMMENT_SUBMIT", payload);
-  return (res.result ?? res) as CommentSubmitResult;
+  return res.result ?? res;
 }
 
 /** 发送评论（1.x send 对齐：校验 → 人机验证 → COMMENT_SUBMIT → 清草稿）。 */
