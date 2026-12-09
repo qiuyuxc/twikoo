@@ -8,13 +8,18 @@
 
 services:
   twikoo-service:
-    image: imaegoo/twikoo
+    image: ${TWIKOO_IMAGE:-imaegoo/twikoo}
     restart: unless-stopped
     environment:
       # 单 IP 每分钟最大请求次数
       TWIKOO_THROTTLE: "250"
       # 数据目录（LokiJS db.json 落盘位置）
       TWIKOO_DATA: /app/data
+      # 阿里云验证码 2.0 的服务端 RAM 凭据（可选）
+      TWIKOO_ALIYUN_CAPTCHA_ACCESS_KEY_ID: ${TWIKOO_ALIYUN_CAPTCHA_ACCESS_KEY_ID:-}
+      TWIKOO_ALIYUN_CAPTCHA_ACCESS_KEY_SECRET: ${TWIKOO_ALIYUN_CAPTCHA_ACCESS_KEY_SECRET:-}
+      # V3 加密模式使用验证码控制台提供的 ekey
+      TWIKOO_ALIYUN_CAPTCHA_EKEY: ${TWIKOO_ALIYUN_CAPTCHA_EKEY:-}
       # 时区（日志时间与「最后更新于」显示）
       TZ: Asia/Shanghai
       # 外部数据库（可选）：mongodb://user:pass@host:27017/twikoo

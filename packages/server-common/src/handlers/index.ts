@@ -1,11 +1,12 @@
 /**
  * 事件处理器装配（规范 handlers）。
  *
- * 26 事件全量注册（一事件一文件）：25 个客户端事件 + 服务端内部事件 `POST_SUBMIT`
+ * 注册客户端事件和服务端内部事件 `POST_SUBMIT`
  * （后置副作用链的执行入口，见 `./post-submit.ts` 头注释，长期保留）。
  * dispatcher 模块加载时 import 本文件触发默认注册。
  */
 import {
+  ALIYUN_CAPTCHA_CHALLENGE,
   CAP_CHALLENGE,
   CAP_REDEEM,
   COMMENT_DELETE_FOR_ADMIN,
@@ -62,6 +63,7 @@ import { emailTestEvent } from "./email-test";
 import { uploadImageEvent } from "./upload-image";
 import { getQQNickEvent } from "./get-qq-nick";
 import { capChallengeEvent, capRedeemEvent } from "./cap-challenge";
+import { aliyunCaptchaChallenge } from "./aliyun-captcha-challenge";
 
 /**
  * 接线真实 postSubmit 服务：后置垃圾检测 → 回写结果 → 三路通知。
@@ -127,6 +129,7 @@ export function registerDefaultHandlers(): void {
   registerHandler(GET_QQ_NICK, getQQNickEvent);
   registerHandler(CAP_CHALLENGE, capChallengeEvent);
   registerHandler(CAP_REDEEM, capRedeemEvent);
+  registerHandler(ALIYUN_CAPTCHA_CHALLENGE, aliyunCaptchaChallenge);
   // POST_SUBMIT：后置副作用链的执行入口（长期保留，非兼容分支）
   registerHandler(POST_SUBMIT, postSubmitEvent);
 }

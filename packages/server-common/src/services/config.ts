@@ -8,6 +8,14 @@ import type { ConfigData } from "../ports/database";
 import type { TkResponseBody } from "../ports/response";
 import { RES_CODE } from "../utils/constants";
 import { VERSION } from "@twikoojs/shared";
+import { parseAliyunCaptchaLimit } from "./aliyun-captcha";
+
+/** 识别仅保存了旧极验场景 ID 的配置，以便引导站长迁移。 */
+export function getCaptchaProvider(config: ConfigData): ConfigData[string] | undefined {
+  if (config.CAPTCHA_PROVIDER !== undefined) return config.CAPTCHA_PROVIDER;
+  if (config.GEETEST_CAPTCHA_ID && !config.TURNSTILE_SITE_KEY) return "Geetest";
+  return undefined;
+}
 
 /**
  * 构建对外公开配置（1.x getConfig 逐字段对齐）。
@@ -16,6 +24,7 @@ import { VERSION } from "@twikoojs/shared";
  * @returns 公开配置响应
  */
 export function getPublicConfig(config: ConfigData, isAdminUser: boolean): TkResponseBody {
+  const provider = getCaptchaProvider(config);
   /** 对外白名单配置 */
   const baseConfig: ConfigData = {
     VERSION,
@@ -41,21 +50,23 @@ export function getPublicConfig(config: ConfigData, isAdminUser: boolean): TkRes
     HIGHLIGHT_THEME: config.HIGHLIGHT_THEME,
     HIGHLIGHT_PLUGIN: config.HIGHLIGHT_PLUGIN,
     LIMIT_LENGTH: config.LIMIT_LENGTH,
-    CAPTCHA_PROVIDER: config.CAPTCHA_PROVIDER,
   };
+  if (provider !== undefined) baseConfig.CAPTCHA_PROVIDER = provider;
 
   // 仅在明确指定使用 Turnstile 时下发 Turnstile 的 site key
-  if (config.CAPTCHA_PROVIDER === "Turnstile") {
+  if (provider === "Turnstile") {
     baseConfig.TURNSTILE_SITE_KEY = config.TURNSTILE_SITE_KEY;
   }
 
-  // 仅在明确指定使用 Geetest 时下发 Geetest 的 id
-  if (config.CAPTCHA_PROVIDER === "Geetest") {
-    baseConfig.GEETEST_CAPTCHA_ID = config.GEETEST_CAPTCHA_ID;
+  // 阿里云客户端仅需要地域、身份标和场景 ID。
+  if (provider === "Aliyun") {
+    baseConfig.ALIYUN_CAPTCHA_REGION = config.ALIYUN_CAPTCHA_REGION || "cn";
+    baseConfig.ALIYUN_CAPTCHA_PREFIX = config.ALIYUN_CAPTCHA_PREFIX;
+    baseConfig.ALIYUN_CAPTCHA_SCENE_ID = config.ALIYUN_CAPTCHA_SCENE_ID;
   }
 
   // Cap：有外部 endpoint 则下发；否则标记 builtin，前端走 twikoo 事件代理
-  if (config.CAPTCHA_PROVIDER === "Cap") {
+  if (provider === "Cap") {
     if (config.CAP_WASM_URL) baseConfig.CAP_WASM_URL = config.CAP_WASM_URL;
     if (config.CAP_API_ENDPOINT) {
       baseConfig.CAP_API_ENDPOINT = config.CAP_API_ENDPOINT;
@@ -111,6 +122,18 @@ export async function setConfig(options: {
   const { newConfig, isAdminUser, saveConfig } = options;
   if (!isAdminUser) {
     return { code: RES_CODE.NEED_LOGIN, message: "请先登录" };
+  }
+  if (newConfig.CAPTCHA_PROVIDER === "Geetest") {
+    return { code: RES_CODE.FAIL, message: "极验验证码已停用，请在管理面板切换验证码提供商" };
+  }
+  const region = newConfig.ALIYUN_CAPTCHA_REGION;
+  if (region !== undefined && region !== "" && region !== "cn" && region !== "sgp") {
+    return { code: RES_CODE.FAIL, message: "ALIYUN_CAPTCHA_REGION 请填写 cn 或 sgp" };
+  }
+  for (const key of ["ALIYUN_CAPTCHA_LIMIT_PER_IP", "ALIYUN_CAPTCHA_LIMIT_TOTAL"]) {
+    if (parseAliyunCaptchaLimit(newConfig[key], 0) === undefined) {
+      return { code: RES_CODE.FAIL, message: `${key} 请填写非负整数或留空` };
+    }
   }
   if (newConfig.CAP_WASM_URL !== undefined) {
     const value = newConfig.CAP_WASM_URL;

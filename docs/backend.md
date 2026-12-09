@@ -539,6 +539,18 @@ services:
       retries: 3
 ```
 
+### 从源码构建自托管镜像
+
+GitHub Actions 的 `Self-hosted image` 工作流从同一提交构建 `linux/amd64` 服务端镜像和 Twikoo 客户端。推送 `main` 上的构建相关改动时会自动触发，也可在 Actions 页面手动运行。GHCR 中的 `:main` 跟随主分支，`sha-` 标签可固定到具体提交。
+
+在服务器的 Compose 配置中将 `image` 指向 GHCR 镜像，并保持原来的数据卷挂载。使用仓库的 `docker-compose.yml` 时，可以在该文件所在目录通过 `TWIKOO_IMAGE` 指定镜像。
+
+```sh
+TWIKOO_IMAGE=ghcr.io/your-account/twikoo:main docker compose up -d --pull always
+```
+
+将命令中的账号名换成镜像发布账号。私有 GHCR 镜像需要在服务器登录后拉取。从同一次 Actions 运行下载 `twikoo-client`，更新博客所用的 JS、样式和 `locales/` 资源。
+
 ### 健康检查
 
 私有部署提供 `GET /ping`（`/healthz` 等价）作为健康检查端点：它不读取数据库，只要进程在监听就返回 `200`。上面的 `healthcheck` 用的就是它。

@@ -23,9 +23,10 @@ import {
   normalizeMail,
 } from "../services/comment-dto";
 import { isAdmin } from "../services/user";
+import { checkAliyunCaptcha, isAliyunCaptchaPassValid } from "../services/aliyun-captcha";
+import { getCaptchaProvider } from "../services/config";
 import {
   checkCapCaptcha,
-  checkGeeTestCaptcha,
   checkTurnstileCaptcha,
   limitFilter,
   preCheckSpam,
@@ -119,13 +120,15 @@ async function parseCommentDoc(ctx: Parameters<EventHandler>[0]): Promise<Commen
 }
 
 /**
- * 验证码检测分发（1.x checkCaptcha 逐分支对齐）。
+ * 按配置的服务商校验评论验证码，阿里云通行凭证失效时返回 false。
  * @param ctx 请求上下文
  */
-async function checkCaptcha(ctx: Parameters<EventHandler>[0]): Promise<void> {
+async function checkCaptcha(
+  ctx: Parameters<EventHandler>[0],
+): Promise<string | false | undefined> {
   const { config, adapters, request } = ctx;
   const comment = request.body as Record<string, unknown>;
-  const provider = config.CAPTCHA_PROVIDER;
+  const provider = getCaptchaProvider(config);
   if (provider === "Turnstile" && config.TURNSTILE_SITE_KEY && config.TURNSTILE_SECRET_KEY) {
     await checkTurnstileCaptcha({
       caps: adapters.capabilities,
@@ -133,15 +136,28 @@ async function checkCaptcha(ctx: Parameters<EventHandler>[0]): Promise<void> {
       turnstileToken: comment.turnstileToken as string,
       turnstileTokenSecretKey: config.TURNSTILE_SECRET_KEY as string,
     });
-  } else if (provider === "Geetest" && config.GEETEST_CAPTCHA_ID && config.GEETEST_CAPTCHA_KEY) {
-    await checkGeeTestCaptcha({
-      geeTestCaptchaId: config.GEETEST_CAPTCHA_ID as string,
-      geeTestCaptchaKey: config.GEETEST_CAPTCHA_KEY as string,
-      geeTestLotNumber: comment.geeTestLotNumber as string,
-      geeTestCaptchaOutput: comment.geeTestCaptchaOutput as string,
-      geeTestPassToken: comment.geeTestPassToken as string,
-      geeTestGenTime: comment.geeTestGenTime as string,
-    });
+  } else if (provider === "Geetest") {
+    // await checkGeeTestCaptcha({
+    //   geeTestCaptchaId: config.GEETEST_CAPTCHA_ID as string,
+    //   geeTestCaptchaKey: config.GEETEST_CAPTCHA_KEY as string,
+    //   geeTestLotNumber: comment.geeTestLotNumber as string,
+    //   geeTestCaptchaOutput: comment.geeTestCaptchaOutput as string,
+    //   geeTestPassToken: comment.geeTestPassToken as string,
+    //   geeTestGenTime: comment.geeTestGenTime as string,
+    // });
+    throw new Error("极验验证码已停用，请在管理面板切换验证码提供商");
+  } else if (provider === "Aliyun") {
+    if (comment.aliyunCaptchaPass !== undefined) {
+      return isAliyunCaptchaPassValid(config, request.ip, comment.aliyunCaptchaPass)
+        ? undefined
+        : false;
+    }
+    return checkAliyunCaptcha(
+      config,
+      request.ip,
+      comment.aliyunCaptchaTicket,
+      comment.aliyunCaptchaVerifyParam,
+    );
   } else if (provider === "Cap" && isBuiltinCap(config)) {
     if (!comment.capToken) {
       throw new Error("验证码 token 缺失，请刷新页面重试");
@@ -169,6 +185,7 @@ async function checkCaptcha(ctx: Parameters<EventHandler>[0]): Promise<void> {
   } else if (provider) {
     throw new Error(`不支持的验证码类型: ${String(provider)}`);
   }
+  return undefined;
 }
 
 /**
@@ -184,13 +201,21 @@ export const commentSubmit: EventHandler = async (ctx) => {
   // 频率限制
   await limitFilter({ db: ctx.adapters.database, config: ctx.config, ip: ctx.request.ip });
   // 验证码
-  await checkCaptcha(ctx);
+  const captchaPass = await checkCaptcha(ctx);
+  if (captchaPass === false) {
+    return {
+      code: RES_CODE.FAIL,
+      aliyunCaptchaRequired: true,
+      message: "阿里云验证码通行凭证已失效，请重新验证",
+    };
+  }
   // 预检测、转换
   const data = await parseCommentDoc(ctx);
   // 保存
   const comment = await ctx.adapters.database.addComment(data);
   res.id = comment._id;
   res.code = RES_CODE.SUCCESS;
+  if (captchaPass) res.aliyunCaptchaPass = captchaPass;
   // 派发后置副作用（垃圾检测 + 通知）到独立执行单元，**不等待**其完成。
   // 内联 await 会导致两个问题：用户提交要等整条链跑完；超出云函数超时时间时
   // 整个调用失败——而评论其实已入库，客户端却报错、重试还会产生重复评论。

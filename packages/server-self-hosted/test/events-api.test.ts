@@ -8,10 +8,11 @@
  * 管理语义（1.x 对齐）：accessToken 即明文管理密码，服务端以 md5(accessToken) 比对。
  * 外部依赖（SMTP / 图床 / Akismet）均不配置，走对应的错误分支。
  */
+import { createDecipheriv } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { LokiDatabase } from "@twikoojs/common";
 import { createTkserverServer, type TkserverInstance } from "../src/server";
 
@@ -24,13 +25,17 @@ let base = "";
 let dir = "";
 
 /** POST 一个事件并返回解析后的响应体 */
-async function call(body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+async function call(body: Record<string, unknown>, headers: Record<string, string> = {}) {
   const res = await fetch(base, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
-  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  return {
+    status: res.status,
+    headers: res.headers,
+    body: (await res.json()) as Record<string, unknown>,
+  };
 }
 
 /** 管理员事件（accessToken = 明文密码） */
@@ -296,5 +301,153 @@ describe("周边能力（未配置外部服务走错误分支）", () => {
     const { status, body } = await call({ event: "NOT_A_REAL_EVENT" });
     expect(status).toBe(200);
     expect(body.code).not.toBe(0);
+  });
+});
+
+describe("自部署阿里云验证码", () => {
+  it("跨域验签后可复用通行凭证，并拒绝超限、跨 IP、重复和过期凭证", async () => {
+    const origin = "https://blog.example.com";
+    const first = { origin, "x-real-ip": "192.0.2.10" };
+    const second = { origin, "x-real-ip": "192.0.2.11" };
+    const third = { origin, "x-real-ip": "192.0.2.12" };
+    const challenge = { event: "ALIYUN_CAPTCHA_CHALLENGE" };
+    const comment = {
+      event: "COMMENT_SUBMIT",
+      url: "/aliyun",
+      ua: "UA",
+      comment: "<p>带验证码的评论</p>",
+      aliyunCaptchaVerifyParam: "test+proof/==",
+    };
+    const originalFetch = globalThis.fetch;
+    const verify = vi.fn<(url: string, options?: RequestInit) => Promise<Response>>();
+    verify
+      .mockImplementationOnce(async () =>
+        Response.json({ Success: true, Result: { VerifyResult: true } }),
+      )
+      .mockImplementationOnce(async () =>
+        Response.json({ Success: true, Result: { VerifyResult: false } }),
+      )
+      .mockImplementationOnce(async () =>
+        Response.json({ Success: false, Result: { VerifyResult: true } }),
+      );
+    vi.stubEnv("TWIKOO_ALIYUN_CAPTCHA_ACCESS_KEY_ID", "test-ram-id");
+    vi.stubEnv("TWIKOO_ALIYUN_CAPTCHA_ACCESS_KEY_SECRET", "test-ram-secret");
+    vi.stubEnv("TWIKOO_ALIYUN_CAPTCHA_EKEY", "invalid-test-key");
+    vi.stubEnv("TWIKOO_IP_HEADERS", JSON.stringify(["headers.x-real-ip"]));
+    vi.stubGlobal("fetch", (url: string | URL | Request, options?: RequestInit) => {
+      // 仅阿里云验签走替身，评论和预检仍使用真实的 TkServer HTTP 入口。
+      if (typeof url === "string" && url.startsWith("https://captcha."))
+        return verify(url, options);
+      return originalFetch(url, options);
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-08-01T12:00:15Z");
+    vi.setSystemTime(start);
+    try {
+      const setup = await adminCall({
+        event: "SET_CONFIG",
+        config: {
+          CAPTCHA_PROVIDER: "Aliyun",
+          ALIYUN_CAPTCHA_PREFIX: "test-prefix",
+          ALIYUN_CAPTCHA_SCENE_ID: "test-scene",
+          ALIYUN_CAPTCHA_REGION: "sgp",
+          ALIYUN_CAPTCHA_LIMIT_PER_IP: "2",
+          ALIYUN_CAPTCHA_LIMIT_TOTAL: "3",
+          CORS_ALLOW_ORIGIN: origin,
+        },
+      });
+      expect(setup.body.code).toBe(0);
+      const preflight = await originalFetch(base, {
+        method: "OPTIONS",
+        headers: { origin, "access-control-request-method": "POST" },
+      });
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get("access-control-allow-origin")).toBe(origin);
+
+      const invalidKey = await call(challenge, first);
+      expect(invalidKey.body.message).toContain("TWIKOO_ALIYUN_CAPTCHA_EKEY");
+      expect(invalidKey.body).not.toHaveProperty("ticket");
+
+      const key = Buffer.alloc(32, 7);
+      vi.stubEnv("TWIKOO_ALIYUN_CAPTCHA_EKEY", key.toString("base64"));
+      const ready = await call(challenge, first);
+      expect(ready.headers.get("access-control-allow-origin")).toBe(origin);
+      expect(ready.headers.get("cache-control")).toBe("no-store");
+      expect(ready.body.code).toBe(0);
+      expect(typeof ready.body.ticket).toBe("string");
+      expect(typeof ready.body.encryptedSceneId).toBe("string");
+      const encrypted = Buffer.from(ready.body.encryptedSceneId as string, "base64");
+      const decipher = createDecipheriv("aes-256-cbc", key, encrypted.subarray(0, 16));
+      const plaintext = Buffer.concat([decipher.update(encrypted.subarray(16)), decipher.final()]);
+      expect(plaintext.toString("utf8")).toBe(`test-scene&${start / 1000}&300`);
+      expect((await call(comment, first)).body.code).toBe(1000);
+      const submit = { ...comment, aliyunCaptchaTicket: ready.body.ticket };
+      expect((await call(submit, second)).body.code).toBe(1000);
+      expect(verify).not.toHaveBeenCalled();
+
+      const submissions = await Promise.all([call(submit, first), call(submit, first)]);
+      expect(submissions.map(({ body }) => body.code).sort()).toEqual([0, 1000]);
+      const accepted = submissions.find(({ body }) => body.code === 0);
+      expect(accepted?.body.id).toEqual(expect.any(String));
+      expect(accepted?.headers.get("cache-control")).toBe("no-store");
+      const pass = accepted?.body.aliyunCaptchaPass as string;
+      expect(pass).toEqual(expect.any(String));
+      const followUp = {
+        event: comment.event,
+        url: comment.url,
+        ua: comment.ua,
+        comment: "<p>使用通行凭证的评论</p>",
+        aliyunCaptchaPass: pass,
+      };
+      expect((await call(followUp, first)).body.code).toBe(0);
+      expect((await call(followUp, second)).body).toMatchObject({ code: 1000, aliyunCaptchaRequired: true });
+      const tampered = `${pass.slice(0, -43)}${pass.at(-43) === "A" ? "B" : "A"}${pass.slice(-42)}`;
+      expect((await call({ ...followUp, aliyunCaptchaPass: tampered }, first)).body.aliyunCaptchaRequired).toBe(true);
+      expect(verify).toHaveBeenCalledTimes(1);
+      expect(verify).toHaveBeenCalledWith(
+        "https://captcha.ap-southeast-1.aliyuncs.com/",
+        expect.objectContaining({
+          method: "POST",
+          redirect: "manual",
+          body: "CaptchaVerifyParam=test%2Bproof%2F%3D%3D&SceneId=test-scene",
+          headers: expect.objectContaining({
+            "x-acs-action": "VerifyIntelligentCaptcha",
+            "x-acs-version": "2023-03-05",
+            authorization: expect.stringMatching(/^ACS3-HMAC-SHA256 Credential=test-ram-id,/),
+          }),
+        }),
+      );
+
+      const failed = await call(challenge, first);
+      expect(failed.body.encryptedSceneId).toEqual(expect.any(String));
+      expect(failed.body.encryptedSceneId).not.toBe(ready.body.encryptedSceneId);
+      expect(
+        (await call({ ...comment, aliyunCaptchaTicket: failed.body.ticket }, first)).body.code,
+      ).toBe(1000);
+      expect((await call(challenge, first)).body.message).toContain("过于频繁");
+      const another = await call(challenge, second);
+      expect(
+        (await call({ ...comment, aliyunCaptchaTicket: another.body.ticket }, second)).body.code,
+      ).toBe(1000);
+      expect((await call(challenge, third)).body.message).toContain("过于频繁");
+
+      vi.setSystemTime(start + 60_000);
+      vi.stubEnv("TWIKOO_ALIYUN_CAPTCHA_EKEY", undefined);
+      const nextMinute = await call(challenge, third);
+      expect(nextMinute.body.code).toBe(0);
+      expect(nextMinute.body).not.toHaveProperty("encryptedSceneId");
+      vi.setSystemTime(start + 360_000);
+      expect(
+        (await call({ ...comment, aliyunCaptchaTicket: nextMinute.body.ticket }, third)).body
+          .message,
+      ).toContain("已过期");
+      vi.setSystemTime(start + 30 * 60_000);
+      expect((await call(followUp, first)).body).toMatchObject({ code: 1000, aliyunCaptchaRequired: true });
+      expect(verify).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });

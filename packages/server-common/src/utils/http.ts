@@ -20,6 +20,8 @@ export interface HttpConfig {
   params?: Record<string, string> | URLSearchParams;
   /** 超时毫秒数（AbortSignal.timeout） */
   timeout?: number;
+  /** 重定向处理方式 */
+  redirect?: RequestRedirect;
 }
 
 /** HTTP 响应（data 为解析后的 JSON 或原始文本） */
@@ -100,6 +102,7 @@ async function request<T>(
     headers,
     body: body as BodyInit | undefined,
     signal: timeout ? AbortSignal.timeout(timeout) : undefined,
+    redirect: config?.redirect,
   });
   const text = await response.text();
   let parsed: unknown = text;

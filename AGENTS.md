@@ -116,6 +116,7 @@ flowchart LR
 - 验证码
   - `CAP_CHALLENGE`
   - `CAP_REDEEM`
+  - `ALIYUN_CAPTCHA_CHALLENGE`
 - 邮件/上传/反垃圾
   - `EMAIL_TEST`
   - `UPLOAD_IMAGE`

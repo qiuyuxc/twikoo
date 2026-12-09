@@ -6,6 +6,9 @@
 -->
 <template>
   <div v-loading="loading" class="tk-admin-config">
+    <div v-if="serverConfig.CAPTCHA_PROVIDER === 'Geetest'" class="tk-admin-warn">
+      {{ t("GEETEST_CAPTCHA_DISABLED") }}
+    </div>
     <div v-if="clientVersion !== serverVersion" class="tk-admin-warn">
       <span>{{ t("ADMIN_CLIENT_VERSION") }}{{ clientVersion }}，</span>
       <span>{{ t("ADMIN_SERVER_VERSION") }}{{ serverVersion }}，</span>
@@ -179,6 +182,7 @@ const EXAMPLE = () => t("ADMIN_CONFIG_EXAMPLE");
  * @returns 配置分组
  */
 function createSettings(): SettingGroup[] {
+  const showAliyunCaptcha = showCaptchaProvider("Aliyun");
   return [
     {
       name: t("ADMIN_CONFIG_CATEGORY_COMMON"),
@@ -597,7 +601,8 @@ function createSettings(): SettingGroup[] {
           options: [
             { value: "", label: t("ADMIN_CONFIG_CAPTCHA_NONE") },
             { value: "Turnstile", label: t("ADMIN_CONFIG_CAPTCHA_TURNSTILE") },
-            { value: "Geetest", label: t("ADMIN_CONFIG_CAPTCHA_GEETEST") },
+            // { value: "Geetest", label: t("ADMIN_CONFIG_CAPTCHA_GEETEST") },
+            { value: "Aliyun", label: t("ADMIN_CONFIG_CAPTCHA_ALIYUN") },
             { value: "Cap", label: t("ADMIN_CONFIG_CAPTCHA_CAP") },
           ],
         },
@@ -617,19 +622,43 @@ function createSettings(): SettingGroup[] {
           showIf: showCaptchaProvider("Turnstile"),
         },
         {
-          key: "GEETEST_CAPTCHA_ID",
-          desc: t("ADMIN_CONFIG_ITEM_GEETEST_CAPTCHA_ID"),
-          ph: `${EXAMPLE()}your_captcha_id`,
+          key: "ALIYUN_CAPTCHA_REGION",
+          desc: t("ADMIN_CONFIG_ITEM_ALIYUN_CAPTCHA_REGION"),
+          ph: "",
           value: "",
-          showIf: showCaptchaProvider("Geetest"),
+          options: [
+            { value: "cn", label: "cn" },
+            { value: "sgp", label: "sgp" },
+          ],
+          showIf: showAliyunCaptcha,
         },
         {
-          key: "GEETEST_CAPTCHA_KEY",
-          desc: t("ADMIN_CONFIG_ITEM_GEETEST_CAPTCHA_KEY"),
-          ph: `${EXAMPLE()}your_captcha_key`,
+          key: "ALIYUN_CAPTCHA_PREFIX",
+          desc: t("ADMIN_CONFIG_ITEM_ALIYUN_CAPTCHA_PREFIX"),
+          ph: `${EXAMPLE()}your_prefix`,
           value: "",
-          secret: true,
-          showIf: showCaptchaProvider("Geetest"),
+          showIf: showAliyunCaptcha,
+        },
+        {
+          key: "ALIYUN_CAPTCHA_SCENE_ID",
+          desc: t("ADMIN_CONFIG_ITEM_ALIYUN_CAPTCHA_SCENE_ID"),
+          ph: `${EXAMPLE()}your_scene_id`,
+          value: "",
+          showIf: showAliyunCaptcha,
+        },
+        {
+          key: "ALIYUN_CAPTCHA_LIMIT_PER_IP",
+          desc: t("ADMIN_CONFIG_ITEM_ALIYUN_CAPTCHA_LIMIT_PER_IP"),
+          ph: "5",
+          value: "",
+          showIf: showAliyunCaptcha,
+        },
+        {
+          key: "ALIYUN_CAPTCHA_LIMIT_TOTAL",
+          desc: t("ADMIN_CONFIG_ITEM_ALIYUN_CAPTCHA_LIMIT_TOTAL"),
+          ph: "30",
+          value: "",
+          showIf: showAliyunCaptcha,
         },
         {
           key: "CAP_API_ENDPOINT",
@@ -788,6 +817,7 @@ async function readConfig(): Promise<boolean> {
     const result = getResponse(res) as { code?: number; config?: ServerConfig };
     if (result && !result.code && result.config) {
       Object.assign(serverConfig, result.config);
+      serverConfig.ALIYUN_CAPTCHA_REGION = result.config.ALIYUN_CAPTCHA_REGION || "cn";
       serverVersion.value = String(result.config.VERSION ?? "");
       // 兼容旧配置：早期版本没有 CAPTCHA_PROVIDER / IMAGE_CDN 字段，按既有字段推断
       if (typeof serverConfig.CAPTCHA_PROVIDER === "undefined") {

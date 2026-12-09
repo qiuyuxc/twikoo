@@ -5,19 +5,16 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sendNotice } from "../../src/services/notify";
-import {
-  checkCapCaptcha,
-  checkGeeTestCaptcha,
-  checkTurnstileCaptcha,
-} from "../../src/services/spam";
+import { checkCapCaptcha, checkTurnstileCaptcha } from "../../src/services/spam";
 import { createMemoryAdapters, makeRequest } from "../utils/memory-adapters";
 import { createHandler } from "../../src/index";
 import { setCustomLibs, setLibImporter } from "../../src/utils/lib-loader";
 import type { Capabilities } from "../../src/ports/capabilities";
+import type { ConfigData } from "../../src/ports/database";
 import type { PipelineContext } from "../../src/index";
 
 afterEach(() => {
-  // 不清理会跨用例泄漏：Cap 用例曾靠上一条 Geetest 的 stub 侥幸通过
+  // 隔离各用例的网络替身。
   vi.unstubAllGlobals();
 });
 
@@ -364,32 +361,19 @@ describe("验证码分支（services/spam）", () => {
     ).rejects.toThrow("验证码检测失败: 验证码错误");
   });
 
-  it("Geetest：result success 通过；失败抛原因", async () => {
-    stubFetchQueue([{ result: "success" }, { result: "fail", reason: "bad sign" }]);
-    setLibImporter(async (specifier) => {
-      throw new Error(`unexpected ${specifier}`);
-    });
-    await expect(
-      checkGeeTestCaptcha({
-        geeTestCaptchaId: "id",
-        geeTestCaptchaKey: "key",
-        geeTestLotNumber: "lot",
-        geeTestCaptchaOutput: "out",
-        geeTestPassToken: "pass",
-        geeTestGenTime: "123",
-      }),
-    ).resolves.toBeUndefined();
-    await expect(
-      checkGeeTestCaptcha({
-        geeTestCaptchaId: "id",
-        geeTestCaptchaKey: "key",
-        geeTestLotNumber: "lot",
-        geeTestCaptchaOutput: "out",
-        geeTestPassToken: "pass",
-        geeTestGenTime: "123",
-      }),
-    ).rejects.toThrow("极验验证码检测失败: bad sign");
-  });
+  it.each<ConfigData>([{ CAPTCHA_PROVIDER: "Geetest" }, { GEETEST_CAPTCHA_ID: "legacy-id" }])(
+    "旧极验配置 %j 提示迁移并拒绝提交",
+    async (database) => {
+      const fetchMock = stubFetchQueue([]);
+      const handler = createHandler(createMemoryAdapters({ database }));
+      const res = await handler(
+        makeRequest({ body: { event: "COMMENT_SUBMIT", url: "/p", ua: "u", comment: "c" } }),
+      );
+      expect(res.body.message).toContain("极验验证码已停用");
+      expect(res.body.id).toBeUndefined();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("Cap 外部 Standalone：siteverify success false → 报错", async () => {
     stubFetchQueue([{ success: false, error: "expired" }]);

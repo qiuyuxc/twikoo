@@ -83,6 +83,22 @@ twikoo.init({
 });
 ```
 
+## 自部署 Twikoo 如何使用阿里云验证码？
+
+1. 在阿里云验证码 2.0 控制台创建 **Web/H5** 场景，使用 V3 接入。记录场景 ID、概览页的身份标（Prefix）和实例地域。[阿里云客户端接入指南](https://help.aliyun.com/zh/captcha/captcha2-0/user-guide/new-architecture-for-web-and-h5-client-access)
+2. 给 TkServer 进程设置 `TWIKOO_ALIYUN_CAPTCHA_ACCESS_KEY_ID` 和 `TWIKOO_ALIYUN_CAPTCHA_ACCESS_KEY_SECRET`，然后重启服务。使用具备验证码验签权限的 RAM 用户 AccessKey。[阿里云服务端接入指南](https://help.aliyun.com/zh/captcha/captcha2-0/user-guide/server-access)
+3. 在 Twikoo 管理面板的「配置管理 → 人机验证」选择「阿里云验证码 2.0」，填写 `ALIYUN_CAPTCHA_REGION`（中国内地 `cn`，新加坡 `sgp`）、`ALIYUN_CAPTCHA_PREFIX` 和 `ALIYUN_CAPTCHA_SCENE_ID`。保存后刷新博客页面并试发评论。
+
+如果场景开启了 V3 加密模式，在验证码 2.0 控制台概览页右上方获取 `ekey`，设置 TkServer 环境变量 `TWIKOO_ALIYUN_CAPTCHA_EKEY` 后重启。TkServer 在签发验证码票据时生成有效期为五分钟的加密场景 ID。[阿里云 V3 加密模式接入指南](https://help.aliyun.com/zh/captcha/captcha2-0/user-guide/encrypted-mode-access-boot)
+
+通过阿里云验签并提交评论后，当前浏览器可在同一 IP 下复用 TkServer 签发的通行凭证 30 分钟。凭证过期、IP 变化或 TkServer 重启后，下次发评论时会重新验证。使用通行凭证时仍执行评论限流。
+
+已配置极验的站点需在管理面板切换提供商，才能恢复评论发送。
+
+`ALIYUN_CAPTCHA_LIMIT_PER_IP` 和 `ALIYUN_CAPTCHA_LIMIT_TOTAL` 分别限制每个 IP 和全站每自然分钟可申请的验证码次数。默认分别为 `5` 和 `30`，填 `0` 可关闭对应限制。计数和五分钟一次性票据都保存在 TkServer 进程内。经反向代理部署时，用可信代理传递的访客 IP 配置 `TWIKOO_IP_HEADERS`。
+
+Twikoo 在弹出验证码前执行自己的限流，无须购买阿里云自定义策略。V3 的浏览器验证请求仍按阿里云规则计费，Twikoo 的额度只覆盖经 Twikoo 发起的验证码申请。[阿里云计费说明](https://help.aliyun.com/zh/captcha/captcha2-0/billing)
+
 ## 如何更换 Cap 验证码的 WASM 下载地址？
 
 在管理面板的「配置管理 → 人机验证」选择 Cap，将 `CAP_WASM_URL` 填为与当前 Cap Widget 版本匹配的 `cap_wasm_bg.wasm` 文件完整地址。内嵌和外部 Cap 均可使用；跨域托管时，文件服务器须允许评论页跨域读取。

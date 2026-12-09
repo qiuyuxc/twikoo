@@ -1,13 +1,14 @@
 /**
  * 事件分发器（规范 core/dispatcher.ts）。
  *
- * 26 事件全量显式 switch（Scope E 清单）：25 个客户端事件解析到注册表中的
+ * 客户端事件通过显式 switch 解析到注册表中的
  * handler 实现；POST_SUBMIT 是服务端内部事件——后置副作用链的执行入口
  * （长期保留，带内部派发令牌校验）。事件清单在这里**显式枚举**
  * 正是契约保障：任何事件漏实现/漏断言，契约套件与 switch 清单的 diff
  * 立即可见（替代 1.x「各后端 switch 保持一致」的人工约定）。
  */
 import {
+  ALIYUN_CAPTCHA_CHALLENGE,
   CAP_CHALLENGE,
   CAP_REDEEM,
   COMMENT_DELETE_FOR_ADMIN,
@@ -128,6 +129,8 @@ export async function dispatch(ctx: PipelineContext): Promise<TkResponseBody> {
       return runRegistered(ctx, CAP_CHALLENGE);
     case CAP_REDEEM:
       return runRegistered(ctx, CAP_REDEEM);
+    case ALIYUN_CAPTCHA_CHALLENGE:
+      return runRegistered(ctx, ALIYUN_CAPTCHA_CHALLENGE);
     // POST_SUBMIT：后置副作用链的执行入口（长期保留）。实现见
     // handlers/post-submit.ts，内部校验 x-twikoo-recursion 内部派发令牌。
     case POST_SUBMIT:

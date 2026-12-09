@@ -92,6 +92,22 @@ twikoo.init({
 });
 ```
 
+## How do I use Alibaba Cloud Captcha with self-hosted Twikoo?
+
+1. Create a Web/H5 scene in the Alibaba Cloud Captcha 2.0 console for the V3 integration. Copy the scene ID, the prefix from the overview page, and the instance region. [Alibaba Cloud client setup](https://www.alibabacloud.com/help/en/captcha/captcha2-0/user-guide/new-architecture-for-web-and-h5-client-access)
+2. Set `TWIKOO_ALIYUN_CAPTCHA_ACCESS_KEY_ID` and `TWIKOO_ALIYUN_CAPTCHA_ACCESS_KEY_SECRET` in the TkServer process environment and restart it. Use a RAM user with permission to verify CAPTCHAs. [Alibaba Cloud server setup](https://www.alibabacloud.com/help/en/captcha/captcha2-0/user-guide/server-access)
+3. In the Twikoo admin panel under Configuration → CAPTCHA, select Alibaba Cloud Captcha 2.0. Set `ALIYUN_CAPTCHA_REGION` to `cn` for mainland China or `sgp` for Singapore, and fill in `ALIYUN_CAPTCHA_PREFIX` and `ALIYUN_CAPTCHA_SCENE_ID`. Save, refresh the blog page, and test a comment.
+
+If your scene uses V3 encrypted mode, get the `ekey` from the upper-right corner of the Captcha 2.0 console overview. Set `TWIKOO_ALIYUN_CAPTCHA_EKEY` in the TkServer environment and restart it. TkServer issues a five-minute encrypted scene ID with each challenge ticket. [Alibaba Cloud V3 encrypted mode setup](https://www.alibabacloud.com/help/en/captcha/captcha2-0/user-guide/encrypted-mode-access-boot)
+
+After a comment passes Alibaba Cloud verification and is saved, the browser can reuse its TkServer pass for 30 minutes from the same IP. The next submission prompts for verification if the pass expires, the IP changes, or TkServer restarts. Comment rate limits still apply when using a pass.
+
+Sites configured with GeeTest need to switch providers in the admin panel to resume comment submissions.
+
+Use `ALIYUN_CAPTCHA_LIMIT_PER_IP` and `ALIYUN_CAPTCHA_LIMIT_TOTAL` to set how many challenges Twikoo may start per IP and across the site in each calendar minute. The defaults are `5` and `30`. Set either value to `0` to disable that limit. The TkServer process stores both counters and five-minute single-use tickets in memory. Behind a reverse proxy, configure `TWIKOO_IP_HEADERS` to use the visitor IP supplied by your trusted proxy.
+
+Twikoo checks its limits before opening a CAPTCHA without requiring Alibaba Cloud's paid custom policy. Alibaba Cloud still bills V3 browser verification requests according to its pricing. Twikoo's limits apply to challenge requests that go through Twikoo. [Alibaba Cloud pricing](https://www.alibabacloud.com/help/en/captcha/captcha2-0/billing)
+
 ## How to configure anti-spam?
 
 ### Using Tencent Cloud Content Security Service

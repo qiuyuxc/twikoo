@@ -1,5 +1,5 @@
 /**
- * 26 事件 handler 全量测试。
+ * 事件 handler 全量测试。
  *
  * 每个 handler 至少 1 happy + 1 failure 用例；重依赖经 setCustomLibs /
  * setLibImporter 替身注入（无真实密钥、无真实网络—— 停机协议不触发）。
@@ -602,12 +602,46 @@ describe("GET_CONFIG / GET_CONFIG_FOR_ADMIN / SET_CONFIG", () => {
       CAP_BUILTIN: true,
       CAP_WASM_URL: url,
     });
-    await postAdmin({ event: "SET_CONFIG", config: { CAPTCHA_PROVIDER: "Geetest" } });
+    await postAdmin({ event: "SET_CONFIG", config: { CAPTCHA_PROVIDER: "Turnstile" } });
     expect((await post({ event: "GET_CONFIG" })).body.config).not.toHaveProperty("CAP_WASM_URL");
     await postAdmin({ event: "SET_CONFIG", config: { CAPTCHA_PROVIDER: "Cap", CAP_WASM_URL: "" } });
     expect((await post({ event: "GET_CONFIG" })).body.config).not.toHaveProperty("CAP_WASM_URL");
     const invalid = await postAdmin({ event: "SET_CONFIG", config: { CAP_WASM_URL: "not a URL" } });
     expect(invalid.body.code).toBe(RES_CODE.FAIL);
+  });
+
+  it("阿里云验证码仅公开客户端配置，并验证地域和限流设置", async () => {
+    const saved = await postAdmin({
+      event: "SET_CONFIG",
+      config: {
+        CAPTCHA_PROVIDER: "Aliyun",
+        ALIYUN_CAPTCHA_SCENE_ID: "scene-id",
+        ALIYUN_CAPTCHA_PREFIX: "prefix",
+        ALIYUN_CAPTCHA_LIMIT_PER_IP: "0",
+      },
+    });
+    expect(saved.body.code).toBe(RES_CODE.SUCCESS);
+    const config = (await post({ event: "GET_CONFIG" })).body.config;
+    expect(config).toMatchObject({
+      CAPTCHA_PROVIDER: "Aliyun",
+      ALIYUN_CAPTCHA_REGION: "cn",
+      ALIYUN_CAPTCHA_SCENE_ID: "scene-id",
+      ALIYUN_CAPTCHA_PREFIX: "prefix",
+    });
+    expect(config).not.toHaveProperty("ALIYUN_CAPTCHA_LIMIT_PER_IP");
+    for (const invalidConfig of [
+      { ALIYUN_CAPTCHA_REGION: "invalid" },
+      { ALIYUN_CAPTCHA_LIMIT_TOTAL: "-1" },
+      { ALIYUN_CAPTCHA_LIMIT_PER_IP: "2.5" },
+      { CAPTCHA_PROVIDER: "Geetest" },
+    ]) {
+      const res = await postAdmin({ event: "SET_CONFIG", config: invalidConfig });
+      expect(res.body.code).toBe(RES_CODE.FAIL);
+    }
+    await postAdmin({ event: "SET_CONFIG", config: { CAPTCHA_PROVIDER: "Cap" } });
+    expect((await post({ event: "GET_CONFIG" })).body.config).not.toHaveProperty(
+      "ALIYUN_CAPTCHA_SCENE_ID",
+    );
   });
 
   it("admin happy/failure：全量配置摘除 CREDENTIALS；未登录 NEED_LOGIN", async () => {

@@ -137,6 +137,159 @@ describe("TkMetaInput", () => {
 });
 
 describe("TkSubmit", () => {
+  it("阿里云评论按需申请验证码并复用通行凭证，凭证失效时重新验证", async () => {
+    const pass = `${Date.now() + 60_000}.test-pass`;
+    const onSubmit = vi.fn();
+    const challenge = vi
+      .fn()
+      .mockReturnValueOnce({ code: 1000, message: "阿里云验证码请求过于频繁" })
+      .mockReturnValueOnce({ code: 0, ticket: "first-ticket" })
+      .mockReturnValueOnce({ code: 0, ticket: "second-ticket", encryptedSceneId: "encrypted-id" })
+      .mockReturnValueOnce({ code: 0, ticket: "retry-ticket" });
+    const submit = vi
+      .fn()
+      .mockReturnValueOnce({ id: "new-comment", aliyunCaptchaPass: pass })
+      .mockReturnValueOnce({ id: "follow-up" })
+      .mockReturnValueOnce({ code: 1000, aliyunCaptchaRequired: true })
+      .mockReturnValueOnce({ id: "retried-comment" });
+    const open = vi.fn();
+    const startTracelessVerification = vi.fn();
+    const simulatedClick = vi.fn();
+    const destroyCaptcha = vi.fn();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    /** 使用和阿里云 SDK 相同的回调与实例方法。 */
+    const init = vi.fn(
+      (options: {
+        button: string;
+        getInstance: (instance: {
+          show: () => void;
+          startTracelessVerification: () => void;
+          destroyCaptcha: () => void;
+        }) => void;
+        onClose: (reason: string) => void;
+        success: (param: string) => void;
+        fail: (result: unknown) => void;
+      }) => {
+        document.querySelector(options.button)?.addEventListener("click", simulatedClick);
+        options.getInstance({ show: open, startTracelessVerification, destroyCaptcha });
+      },
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.stubGlobal("AliyunCaptchaConfig", { region: "cn", prefix: "test-prefix" });
+    vi.stubGlobal("initAliyunCaptcha", init);
+    useFakeTcb({ ALIYUN_CAPTCHA_CHALLENGE: challenge, COMMENT_SUBMIT: submit }, { onSubmit });
+    localStorage.setItem("twikoo", JSON.stringify({ nick: "访客", mail: "guest@example.com" }));
+    const wrapper = mount(TkSubmit, {
+      props: {
+        config: {
+          CAPTCHA_PROVIDER: "Aliyun",
+          ALIYUN_CAPTCHA_PREFIX: "test-prefix",
+          ALIYUN_CAPTCHA_SCENE_ID: "test-scene",
+        },
+      },
+    });
+    try {
+      const text = wrapper.get<HTMLTextAreaElement>("textarea");
+      await text.setValue("带验证码的评论");
+      await wrapper.get(".tk-send").trigger("click");
+      await flushPromises();
+      expect(challenge).toHaveBeenCalledTimes(1);
+      expect(init).not.toHaveBeenCalled();
+      expect(wrapper.emitted("error")?.[0]?.[0]).toMatchObject({
+        message: "阿里云验证码请求过于频繁",
+      });
+
+      await wrapper.get(".tk-send").trigger("click");
+      await flushPromises();
+      expect(init).toHaveBeenCalledWith(
+        expect.objectContaining({ SceneId: "test-scene", mode: "popup" }),
+      );
+      expect(init.mock.calls[0][0]).not.toHaveProperty("EncryptedSceneId");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(open).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(startTracelessVerification).toHaveBeenCalledTimes(1);
+      expect(simulatedClick).not.toHaveBeenCalled();
+      init.mock.calls[0][0].onClose("userDismiss");
+      await flushPromises();
+      expect(submit).not.toHaveBeenCalled();
+      expect(text.element.value).toBe("带验证码的评论");
+
+      await wrapper.get(".tk-send").trigger("click");
+      await flushPromises();
+      expect(init.mock.calls[1][0]).toHaveProperty("EncryptedSceneId", "encrypted-id");
+      await vi.advanceTimersByTimeAsync(2_100);
+      init.mock.calls[1][0].fail({ VerifyCode: "F015", CaptchaVerifyParam: "private-proof" });
+      expect(warn).toHaveBeenCalledWith("阿里云验证码未通过", "F015");
+      expect(submit).not.toHaveBeenCalled();
+      init.mock.calls[1][0].onClose("verifyComplete");
+      init.mock.calls[1][0].success("test+proof/==");
+      await flushPromises();
+      expect(submit).toHaveBeenCalledOnce();
+      expect(submit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          aliyunCaptchaTicket: "second-ticket",
+          aliyunCaptchaVerifyParam: "test+proof/==",
+        }),
+      );
+      expect(destroyCaptcha).toHaveBeenCalledTimes(2);
+      expect(text.element.value).toBe("");
+
+      await text.setValue("无需重复验证的评论");
+      await wrapper.get(".tk-send").trigger("click");
+      await flushPromises();
+      expect(challenge).toHaveBeenCalledTimes(3);
+      expect(init).toHaveBeenCalledTimes(2);
+      expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ aliyunCaptchaPass: pass }));
+      expect(text.element.value).toBe("");
+
+      await text.setValue("失效后重新验证的评论");
+      await wrapper.get(".tk-send").trigger("click");
+      await flushPromises();
+      expect(challenge).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(2_100);
+      init.mock.calls[2][0].success("retry-proof");
+      await flushPromises();
+      expect(submit).toHaveBeenCalledTimes(4);
+      expect(submit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ aliyunCaptchaTicket: "retry-ticket", aliyunCaptchaVerifyParam: "retry-proof" }),
+      );
+      expect(submit.mock.calls[3][0]).not.toHaveProperty("aliyunCaptchaPass");
+      expect(onSubmit).toHaveBeenCalledTimes(3);
+      expect(text.element.value).toBe("");
+    } finally {
+      wrapper.unmount();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
+  it("已配置极验的网站提示站长迁移，且管理面板可切换到阿里云", async () => {
+    const config = { CAPTCHA_PROVIDER: "Geetest", VERSION };
+    const submit = vi.fn();
+    useFakeTcb({ GET_CONFIG_FOR_ADMIN: { code: 0, config }, COMMENT_SUBMIT: submit });
+    localStorage.setItem("twikoo", JSON.stringify({ nick: "访客", mail: "guest@example.com" }));
+    const wrapper = mount(TkSubmit, { props: { config } });
+    const admin = mount(TkAdminConfig);
+    try {
+      await wrapper.get("textarea").setValue("旧验证码站点");
+      await wrapper.get(".tk-send").trigger("click");
+      await flushPromises();
+      expect(submit).not.toHaveBeenCalled();
+      expect(wrapper.emitted("error")?.[0]?.[0]).toMatchObject({
+        rawMessage: t("GEETEST_CAPTCHA_DISABLED"),
+      });
+      expect(admin.text()).toContain(t("GEETEST_CAPTCHA_DISABLED"));
+      expect(admin.find('option[value="Geetest"]').exists()).toBe(false);
+      expect(admin.get('option[value="Aliyun"]').text()).toBe(t("ADMIN_CONFIG_CAPTCHA_ALIYUN"));
+    } finally {
+      wrapper.unmount();
+      admin.unmount();
+    }
+  });
+
   it("输入时实时校验，change 后才保存资料并更新头像", async () => {
     useFakeTcb();
     const saved = { nick: "原昵称", mail: "old@example.com", link: "" };

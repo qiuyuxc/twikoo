@@ -211,6 +211,17 @@ export function createPipeline(adapters: TkAdapters) {
     let accessToken = "";
     // 已尝试读取配置后不重试；尤其不能把读取失败当作未配置白名单。
     let corsAttempted = false;
+    const logBody =
+      request.body?.aliyunCaptchaVerifyParam !== undefined ||
+      request.body?.aliyunCaptchaTicket !== undefined ||
+      request.body?.aliyunCaptchaPass !== undefined
+        ? {
+            ...request.body,
+            aliyunCaptchaVerifyParam: "[redacted]",
+            aliyunCaptchaTicket: "[redacted]",
+            aliyunCaptchaPass: "[redacted]",
+          }
+        : request.body;
     try {
       protect(request, logger);
       // 统一校验客户端字段类型，防止查询操作符对象注入数据库查询条件
@@ -232,13 +243,13 @@ export function createPipeline(adapters: TkAdapters) {
         adapters,
         logger,
       };
-      logger.verbose("请求函数：", request.body.event, "请求参数：", request.body);
+      logger.verbose("请求函数：", request.body.event, "请求参数：", logBody);
       body = await dispatch(ctx);
     } catch (e) {
       logger.error(
         "Twikoo 遇到错误，请参考以下错误信息。如有疑问，请反馈至 https://github.com/twikoojs/twikoo/issues",
       );
-      logger.error("请求参数：", request.body);
+      logger.error("请求参数：", logBody);
       logger.error("错误信息：", e);
       // 只回 code + message：聚合日志含请求参数与来访 IP，留在服务端，不回传前端
       body = {
@@ -254,7 +265,16 @@ export function createPipeline(adapters: TkAdapters) {
     if (!body.code && !request.body.accessToken) {
       body.accessToken = accessToken;
     }
-    logger.verbose("请求返回：", body);
+    let logResponse = body;
+    if (request.body?.event === "ALIYUN_CAPTCHA_CHALLENGE" && body.ticket) {
+      headers["Cache-Control"] = "no-store";
+      logResponse = { ...body, ticket: "[redacted]" };
+      if (body.encryptedSceneId) logResponse.encryptedSceneId = "[redacted]";
+    } else if (request.body?.event === "COMMENT_SUBMIT" && body.aliyunCaptchaPass) {
+      headers["Cache-Control"] = "no-store";
+      logResponse = { ...body, aliyunCaptchaPass: "[redacted]" };
+    }
+    logger.verbose("请求返回：", logResponse);
     return { status, body, headers };
   };
 }

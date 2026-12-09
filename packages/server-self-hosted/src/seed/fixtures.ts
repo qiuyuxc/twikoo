@@ -84,8 +84,6 @@ export const DEMO_CONFIG: ConfigData = {
   CAPTCHA_PROVIDER: "",
   TURNSTILE_SITE_KEY: "demo-turnstile-site-key",
   TURNSTILE_SECRET_KEY: "demo-turnstile-secret-key",
-  GEETEST_CAPTCHA_ID: "demo-geetest-id",
-  GEETEST_CAPTCHA_KEY: "demo-geetest-key",
   CAP_API_ENDPOINT: "",
   CAP_SECRET_KEY: "demo-cap-secret",
   QQ_API_KEY: "demo-qq-api-key",

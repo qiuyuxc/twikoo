@@ -3,7 +3,7 @@
 
   能力面：meta 输入（TkMetaInput）+ 正文 textarea（TkInput）+ 头像预览 + 表情面板（OwO）
   + 图片上传（选择/粘贴/压缩/云存储或第三方图床）+ 预览（marked + 消毒 + 公式 + 高亮）
-  + 草稿持久化 + Ctrl/Cmd+Enter 发送 + 三种人机验证（Turnstile / Geetest / Cap）。
+  + 草稿持久化 + Ctrl/Cmd+Enter 发送 + 人机验证（Turnstile / 阿里云验证码 / Cap）。
 
   错误经 `error` 事件上报给评论区，由评论区统一渲染唯一一张错误卡片（本组件不自己渲染）。
 
@@ -87,11 +87,6 @@
       >
         <div ref="turnstileRef" class="tk-turnstile"></div>
       </div>
-      <div
-        v-show="captchaProvider === 'Geetest'"
-        ref="geetestContainerRef"
-        class="tk-geetest-container"
-      ></div>
       <div v-show="captchaProvider === 'Cap'" ref="capContainerRef" class="tk-cap-container"></div>
     </div>
     <div v-if="isPreviewing" ref="commentPreviewRef" class="tk-preview-container">
@@ -104,6 +99,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
+import { ALIYUN_CAPTCHA_CHALLENGE } from "@twikoojs/shared";
 import TkAvatar from "./TkAvatar.vue";
 import TkMetaInput from "./TkMetaInput.vue";
 import TkButton from "../components/TkButton.vue";
@@ -111,7 +107,7 @@ import TkInput from "../components/TkInput.vue";
 import TkIcon from "../components/TkIcon.vue";
 import { ICONS } from "../components/icons";
 import OwO from "../lib/owo";
-import { TwikooError, call, getAppState, getErrorMessage } from "../utils/api";
+import { TwikooError, call, getAppState, getErrorMessage, getResponse } from "../utils/api";
 import {
   blobToDataURL,
   getHref,
@@ -128,6 +124,14 @@ import {
   t,
 } from "../utils";
 import { vClickoutside } from "../utils/directives";
+import {
+  clearAliyunCaptchaPass,
+  getAliyunCaptchaPass,
+  getAliyunCaptchaToken,
+  loadAliyunCaptcha,
+  saveAliyunCaptchaPass,
+} from "../utils/aliyun-captcha";
+import { loadScript } from "../utils/script";
 import { EMPTY_CONFIG } from "./defaults";
 import type { OwoData } from "../utils/emotion";
 import type { ServerConfig } from "../types";
@@ -206,8 +210,8 @@ const mail = ref("");
 const link = ref("");
 /** Turnstile 脚本加载 Promise */
 const turnstileLoad = ref<Promise<void> | null>(null);
-/** Geetest 脚本加载 Promise */
-const geetestLoad = ref<Promise<void> | null>(null);
+/** 表单卸载时取消正在进行的阿里云验证码。 */
+const aliyunCaptchaAbort = new AbortController();
 /** 当前 Cap 运行环境；自定义源的 Widget 在独立文档中缓存其 WASM。 */
 let capRuntime: { frame?: HTMLIFrameElement; doc: Document; ready: Promise<void> } | undefined;
 
@@ -225,8 +229,6 @@ const previewRef = ref<HTMLElement>();
 const turnstileRef = ref<HTMLElement>();
 /** Turnstile 外层容器（脚本挂载点） */
 const turnstileContainerRef = ref<HTMLElement>();
-/** Geetest 容器 */
-const geetestContainerRef = ref<HTMLElement>();
 /** Cap 容器 */
 const capContainerRef = ref<HTMLElement>();
 
@@ -301,22 +303,6 @@ function closeOwo(): void {
   if (owo.value?.container.classList.contains("OwO-open")) owo.value.toggle();
 }
 
-/**
- * 动态加载外部脚本（幂等）。
- * @param src 脚本地址
- * @param doc 脚本所属文档（自定义 Cap WASM 源使用独立文档）
- * @returns 加载完成的 Promise
- */
-function loadScript(src: string, doc = document): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const scriptEl = doc.createElement("script");
-    scriptEl.src = src;
-    scriptEl.onload = () => resolve();
-    scriptEl.onerror = () => reject(new Error(`脚本加载失败：${src}`));
-    doc.head.appendChild(scriptEl);
-  });
-}
-
 /** Turnstile 全局对象最小结构面（CDN 脚本注入；声明为属性式函数类型，避免跨对象提取方法） */
 interface TurnstileGlobal {
   /**
@@ -332,33 +318,6 @@ interface TurnstileGlobal {
    */
   remove: (widgetId: string) => void;
 }
-
-/** Geetest 验证实例最小结构面（链式回调） */
-interface GeetestCaptchaInstance {
-  /** 实例就绪 */
-  onReady: (cb: () => void) => GeetestCaptchaInstance;
-  /** 验证成功 */
-  onSuccess: (cb: () => void) => GeetestCaptchaInstance;
-  /** 验证出错 */
-  onError: (cb: (e: unknown) => void) => GeetestCaptchaInstance;
-  /** 验证被关闭 */
-  onClose: (cb: () => void) => void;
-  /** 显示验证面板 */
-  showCaptcha: () => void;
-  /** 取验证结果 */
-  getValidate: () => {
-    lot_number: string;
-    captcha_output: string;
-    pass_token: string;
-    gen_time: string;
-  };
-}
-
-/** Geetest 初始化函数最小结构面 */
-type InitGeetest4 = (
-  options: Record<string, unknown>,
-  callback: (captcha: GeetestCaptchaInstance) => void,
-) => void;
 
 /** Cap 自定义 fetch 的响应结构面（widget 只消费 `ok` 与 `json()`） */
 interface CapFetchResponse {
@@ -425,62 +384,6 @@ function getTurnstileToken(): Promise<string> {
         /** 校验超时回调 */
         "timeout-callback": () => reject(new Error("验证码超时，请重试")),
       });
-    });
-  });
-}
-
-/** 初始化 Geetest（1.x initGeeTest 对齐） */
-function initGeeTest(): void {
-  if (captchaProvider.value !== "Geetest" || !props.config.GEETEST_CAPTCHA_ID) return;
-  const win = window as unknown as { initGeetest4?: unknown };
-  if (win.initGeetest4) {
-    geetestLoad.value = Promise.resolve();
-    return;
-  }
-  if (geetestLoad.value) return;
-  geetestLoad.value = loadScript("https://static.geetest.com/v4/gt4.js");
-}
-
-/** Geetest 校验结果（1.x getGeeTestToken 返回结构） */
-interface GeeTestResult {
-  /** 验证流水号 */
-  geeTestLotNumber: string;
-  /** 验证输出 */
-  geeTestCaptchaOutput: string;
-  /** 通过令牌 */
-  geeTestPassToken: string;
-  /** 生成时间 */
-  geeTestGenTime: string;
-}
-
-/**
- * 取得 Geetest 校验结果（1.x getGeeTestToken 对齐）。
- * @returns 校验结果
- */
-function getGeeTestToken(): Promise<GeeTestResult> {
-  return new Promise((resolve, reject) => {
-    void geetestLoad.value?.then(() => {
-      const initGeetest4 = (window as unknown as { initGeetest4: InitGeetest4 }).initGeetest4;
-      initGeetest4(
-        { captchaId: props.config.GEETEST_CAPTCHA_ID, product: "bind", language: "zho" },
-        (captcha) => {
-          captcha
-            .onReady(() => captcha.showCaptcha())
-            .onSuccess(() => {
-              const result = captcha.getValidate();
-              resolve({
-                geeTestLotNumber: result.lot_number,
-                geeTestCaptchaOutput: result.captcha_output,
-                geeTestPassToken: result.pass_token,
-                geeTestGenTime: result.gen_time,
-              });
-            })
-            .onError((e: unknown) =>
-              reject(e instanceof Error ? e : new Error("Geetest 验证失败，请重试")),
-            )
-            .onClose(() => reject(new Error("验证已取消")));
-        },
-      );
     });
   });
 }
@@ -651,10 +554,49 @@ function updatePreview(): void {
   });
 }
 
-/**
- * 发送评论（1.x send 对齐：校验 → 人机验证 → COMMENT_SUBMIT → 清草稿）。
- */
+/** 获取一次性票据与验签凭证，用户关闭弹窗时中止发送。 */
+async function addAliyunCaptchaProof(payload: Record<string, unknown>): Promise<boolean> {
+  if (aliyunCaptchaAbort.signal.aborted) return false;
+  const { ticket, encryptedSceneId } = getResponse(
+    await call(getAppState().tcb, ALIYUN_CAPTCHA_CHALLENGE),
+  );
+  if (
+    typeof ticket !== "string" ||
+    !ticket ||
+    (encryptedSceneId !== undefined &&
+      (typeof encryptedSceneId !== "string" || !encryptedSceneId))
+  ) {
+    throw new Error(t("ALIYUN_CAPTCHA_FAILED"));
+  }
+  const verifyParam = await getAliyunCaptchaToken(
+    props.config,
+    aliyunCaptchaAbort.signal,
+    encryptedSceneId,
+  );
+  if (verifyParam === undefined) return false;
+  payload.aliyunCaptchaTicket = ticket;
+  payload.aliyunCaptchaVerifyParam = verifyParam;
+  return true;
+}
+
+/** 评论提交结果包含阿里云凭证，以及服务端要求重新验证的状态。 */
+interface CommentSubmitResult {
+  id?: string;
+  code?: number;
+  message?: string;
+  aliyunCaptchaRequired?: boolean;
+  aliyunCaptchaPass?: string;
+}
+
+/** 提交评论并解包 HTTP 或云开发的响应。 */
+async function submitComment(payload: Record<string, unknown>): Promise<CommentSubmitResult> {
+  const res = await call(getAppState().tcb, "COMMENT_SUBMIT", payload);
+  return (res.result ?? res) as CommentSubmitResult;
+}
+
+/** 发送评论（1.x send 对齐：校验 → 人机验证 → COMMENT_SUBMIT → 清草稿）。 */
 async function send(): Promise<void> {
+  if (isSending.value) return;
   isSending.value = true;
   error.value = undefined;
   try {
@@ -679,9 +621,15 @@ async function send(): Promise<void> {
     if (captchaProvider.value === "Turnstile" && props.config.TURNSTILE_SITE_KEY) {
       payload.turnstileToken = await getTurnstileToken();
     }
-    if (captchaProvider.value === "Geetest" && props.config.GEETEST_CAPTCHA_ID) {
-      Object.assign(payload, await getGeeTestToken());
+    if (captchaProvider.value === "Geetest") {
+      // Object.assign(payload, await getGeeTestToken());
+      throw new Error(t("GEETEST_CAPTCHA_DISABLED"));
     }
+    const aliyun = captchaProvider.value === "Aliyun";
+    const envId = getAppState().options.envId;
+    const savedPass = aliyun ? getAliyunCaptchaPass(envId) : undefined;
+    if (savedPass) payload.aliyunCaptchaPass = savedPass;
+    else if (aliyun && !(await addAliyunCaptchaProof(payload))) return;
     if (
       captchaProvider.value === "Cap" &&
       (props.config.CAP_API_ENDPOINT || props.config.CAP_BUILTIN)
@@ -691,9 +639,17 @@ async function send(): Promise<void> {
     /** 提交前钩子（可原地改 payload；抛错即中止发送，见 TwikooOptions.onSubmit） */
     const onSubmit = getAppState().options.onSubmit;
     if (typeof onSubmit === "function") await onSubmit(payload);
-    const res = await call(getAppState().tcb, "COMMENT_SUBMIT", payload);
-    const result = (res.result ?? res) as { id?: string; code?: number; message?: string };
+    let result = await submitComment(payload);
+    if (savedPass && !result.id && result.aliyunCaptchaRequired === true) {
+      clearAliyunCaptchaPass(envId, savedPass);
+      delete payload.aliyunCaptchaPass;
+      if (!(await addAliyunCaptchaProof(payload))) return;
+      result = await submitComment(payload);
+    }
     if (result.id) {
+      if (aliyun && typeof result.aliyunCaptchaPass === "string") {
+        saveAliyunCaptchaPass(envId, result.aliyunCaptchaPass);
+      }
       comment.value = "";
       isPreviewing.value = false;
       commentHtml.value = "";
@@ -960,12 +916,6 @@ function onBgImgChange(): void {
   }
 }
 
-/** 预加载 Turnstile 与 Geetest；Cap 单独跟踪表单容器和 WASM 来源。 */
-function initCaptcha(): void {
-  initTurnstile();
-  initGeeTest();
-}
-
 watch(
   () => props.config.SHOW_EMOTION,
   () => {
@@ -984,14 +934,18 @@ watch(
     initTurnstile();
   },
 );
-watch(
-  () => props.config.GEETEST_CAPTCHA_ID,
-  () => {
-    initGeeTest();
-  },
-);
 watch(captchaProvider, () => {
-  initCaptcha();
+  initTurnstile();
+});
+watchEffect(() => {
+  if (
+    captchaProvider.value === "Aliyun" &&
+    typeof window !== "undefined" &&
+    !getAliyunCaptchaPass(getAppState().options.envId)
+  ) {
+    // 预加载时不打断阅读，实际发送时重新尝试并报告错误。
+    void loadAliyunCaptcha(props.config).catch(() => undefined);
+  }
 });
 
 onMounted(() => {
@@ -999,11 +953,12 @@ onMounted(() => {
   initDraft();
   textarea.value?.addEventListener("paste", onPaste);
   onBgImgChange();
-  initCaptcha();
+  initTurnstile();
   void initOwo();
 });
 
 onUnmounted(() => {
+  aliyunCaptchaAbort.abort();
   textarea.value?.removeEventListener("paste", onPaste);
 });
 </script>
@@ -1072,7 +1027,6 @@ onUnmounted(() => {
   background-repeat: no-repeat;
 }
 .twikoo .tk-turnstile-container,
-.twikoo .tk-geetest-container,
 .twikoo .tk-cap-container {
   position: absolute;
   right: 0;

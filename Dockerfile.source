@@ -1,0 +1,32 @@
+FROM node:26-bookworm-slim AS build
+WORKDIR /src
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc tsconfig.base.json ./
+COPY docs/package.json ./docs/package.json
+COPY packages ./packages
+RUN npm install --global "$(node -p 'require("./package.json").packageManager')"
+RUN MONGOMS_DISABLE_POSTINSTALL=1 pnpm install --frozen-lockfile
+RUN pnpm run demo:build
+
+FROM scratch AS client
+COPY --from=build /src/packages/client/dist/ /
+
+FROM build AS pack
+RUN set -e; \
+    mkdir -p /out/packages; \
+    for package in shared pushoo server-common server-self-hosted; do \
+      pnpm --dir "packages/$package" pack --pack-destination /out/packages; \
+    done
+
+FROM node:26-alpine AS install
+WORKDIR /app
+COPY --from=pack /out/packages/ /tmp/twikoo-packages/
+RUN npm install --omit=dev /tmp/twikoo-packages/*.tgz
+
+FROM node:26-alpine AS server
+WORKDIR /app
+ENV NODE_ENV=production
+ENV TWIKOO_DATA=/app/data
+COPY --from=install /app/ ./
+RUN mkdir -p /app/data
+EXPOSE 8080
+CMD ["/app/node_modules/.bin/tkserver"]

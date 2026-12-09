@@ -4,11 +4,10 @@
  *
  * 链路（COMMENT_SUBMIT）：
  * 1. preCheckSpam 预检（长度 / 屏蔽词 / 人工审核标记 / 违禁词）——按需加载纯文本转换器；
- * 2. checkCaptcha 验证码（Turnstile / Geetest / Cap 内嵌或外部）；
+ * 2. checkCaptcha 验证码（Turnstile / 阿里云验证码 / Cap 内嵌或外部）；
  * 3. limitFilter 频率限制（单 IP 与全站 10 分钟窗口）；
  * 4. postCheckSpam 后检（腾讯云 TMS / Akismet / Jev / LLM，postSubmit 异步阶段）。
  */
-import { createHmac } from "node:crypto";
 import type { Capabilities } from "../ports/capabilities";
 import type { CommentDoc, ConfigData, Database } from "../ports/database";
 import type { RequestLogger } from "../utils/logger";
@@ -117,42 +116,6 @@ export async function checkTurnstileCaptcha(params: {
     if (!data.success) throw new Error("验证码错误");
   } catch (e) {
     throw new Error(`验证码检测失败: ${e instanceof Error ? e.message : String(e)}`);
-  }
-}
-
-/**
- * Geetest v4 验证码检测（1.x checkGeeTestCaptcha 对齐：HMAC-SHA256 签名）。
- * @param params 验证参数
- */
-export async function checkGeeTestCaptcha(params: {
-  geeTestCaptchaId: string;
-  geeTestCaptchaKey: string;
-  geeTestLotNumber: string;
-  geeTestCaptchaOutput: string;
-  geeTestPassToken: string;
-  geeTestGenTime: string;
-}): Promise<void> {
-  try {
-    const signToken = createHmac("sha256", params.geeTestCaptchaKey)
-      .update(params.geeTestLotNumber)
-      .digest("hex");
-    const search = new URLSearchParams({
-      lot_number: params.geeTestLotNumber,
-      captcha_output: params.geeTestCaptchaOutput,
-      pass_token: params.geeTestPassToken,
-      gen_time: params.geeTestGenTime,
-      sign_token: signToken,
-    });
-    const url = `https://gcaptcha4.geetest.com/validate?captcha_id=${params.geeTestCaptchaId}`;
-    const response = await httpPost(url, search.toString(), {
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    });
-    const data = response.data as { result?: string; reason?: string; msg?: string };
-    if (data.result !== "success") {
-      throw new Error(data.reason || data.msg || "验证码错误");
-    }
-  } catch (e) {
-    throw new Error(`极验验证码检测失败: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 

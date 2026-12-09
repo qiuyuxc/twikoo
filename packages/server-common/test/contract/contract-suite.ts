@@ -1,7 +1,7 @@
 /**
- * 26 事件契约套件（规范）。
+ * 共享事件契约套件。
  *
- * 可复用 runner：参数化注入「数据库实现 + 适配器元数据」，把 26 个事件的
+ * 可复用 runner：参数化注入「数据库实现 + 适配器元数据」，把共享事件的
  * 请求/响应断言跑在同一套用例上——任何实现漏注册 handler / 漏实现事件，
  * 对应断言（code 0）即红（替代 1.x「各后端 switch 保持一致」的人工约定）。
  * Mongo 与 Loki 两实现均接入；适配器以各自的 DB 实现接入同一套。
@@ -28,7 +28,7 @@ export interface ContractFixture {
 }
 
 /**
- * 运行 26 事件契约套件。
+ * 运行共享事件契约套件。
  * @param name 实现名（展示用）
  * @param fixture 夹具
  */
@@ -95,7 +95,7 @@ export function runContractSuite(name: string, fixture: ContractFixture): void {
     return doc._id as string;
   }
 
-  describe(`${name} 契约套件（26 事件）`, () => {
+  describe(`${name} 事件契约套件`, () => {
     // ---- 元事件与健康检查 ----
     it("GET_FUNC_VERSION：code 0 + version", async () => {
       const res = await post({ event: "GET_FUNC_VERSION" });
@@ -471,6 +471,12 @@ export function runContractSuite(name: string, fixture: ContractFixture): void {
       expect(challenge.body.message).toBe("内嵌 Cap 未启用");
       const redeem = await post({ event: "CAP_REDEEM", token: "t", solutions: [] });
       expect(redeem.body.message).toBe("内嵌 Cap 未启用");
+    });
+
+    it("ALIYUN_CAPTCHA_CHALLENGE：未启用阿里云验证码时不签发票据", async () => {
+      const res = await post({ event: "ALIYUN_CAPTCHA_CHALLENGE" });
+      expect(res.body.code).toBe(RES_CODE.FAIL);
+      expect(res.body.ticket).toBeUndefined();
     });
 
     // ---- POST_SUBMIT（后置副作用链执行入口）与兼容分支 ----
